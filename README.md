@@ -1,7 +1,6 @@
 # PowerReady Ethiopia
 
 **When Power Fails, Your Business Shouldn't.**
-**Developed by Nahom Debebe**
 
 PowerReady Ethiopia is a responsive electricity resilience and business continuity planning web application built for Ethiopian small businesses. It helps owners:
 
@@ -132,5 +131,3 @@ Click **Try Demo Workspace** on the sign-in screen to inspect the app with ficti
 - The Financial Impact Calculator provides deterministic estimates based strictly on user-provided inputs—not audited financial loss figures.
 
 ---
-
-**Developed by Nahom Debebe**
