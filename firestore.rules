@@ -1,0 +1,360 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidBusinessType(t) {
+      return t in ['Pharmacy', 'Restaurant', 'Retail shop', 'Workshop', 'Small manufacturing', 'Grocery store', 'Other'];
+    }
+
+    function isValidOutageType(t) {
+      return t in ['complete interruption', 'voltage instability', 'other'];
+    }
+
+    function isValidImportance(lvl) {
+      return lvl in ['critical', 'high', 'medium', 'low'];
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 160));
+    }
+
+    function parentBusinessExists(uid, businessId) {
+      return exists(/databases/$(database)/documents/users/$(uid)/businesses/$(businessId));
+    }
+
+    // Validation Blueprints (called on both create and update)
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'emailVerifiedStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'emailVerifiedStatus', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isBoundedString(data.displayName, 120)
+        && data.emailVerifiedStatus is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['businessName', 'businessType', 'city', 'operatingHoursPerDay', 'description', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['businessName', 'businessType', 'city', 'operatingHoursPerDay', 'averageDailyRevenueETB', 'employeeCount', 'description', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(data.businessName, 140)
+        && isValidBusinessType(data.businessType)
+        && isNonEmptyString(data.city, 80)
+        && data.operatingHoursPerDay is number && data.operatingHoursPerDay >= 1 && data.operatingHoursPerDay <= 24
+        && (!('averageDailyRevenueETB' in data) || data.averageDailyRevenueETB == null || (data.averageDailyRevenueETB is number && data.averageDailyRevenueETB >= 0 && data.averageDailyRevenueETB <= 100000000))
+        && (!('employeeCount' in data) || data.employeeCount == null || (data.employeeCount is number && data.employeeCount >= 0 && data.employeeCount <= 100000))
+        && isBoundedString(data.description, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOutage(data) {
+      return data.keys().hasAll(['outageDate', 'endDate', 'startTimestamp', 'endTimestamp', 'durationMinutes', 'outageType', 'affectedActivities', 'backupAvailable', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['outageDate', 'endDate', 'startTimestamp', 'endTimestamp', 'durationMinutes', 'outageType', 'affectedActivities', 'backupAvailable', 'estimatedDirectLossETB', 'notes', 'createdAt', 'updatedAt'])
+        && data.outageDate is string && data.outageDate.size() == 10 && data.outageDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.endDate is string && data.endDate.size() == 10 && data.endDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.startTimestamp is timestamp
+        && data.endTimestamp is timestamp
+        && data.endTimestamp > data.startTimestamp
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 43200
+        && isValidOutageType(data.outageType)
+        && isValidStringList(data.affectedActivities, 20)
+        && data.backupAvailable is bool
+        && (!('estimatedDirectLossETB' in data) || data.estimatedDirectLossETB == null || (data.estimatedDirectLossETB is number && data.estimatedDirectLossETB >= 0 && data.estimatedDirectLossETB <= 100000000))
+        && isBoundedString(data.notes, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEquipment(data) {
+      return data.keys().hasAll(['name', 'category', 'importance', 'dependsOnElectricity', 'operatingHoursPerDay', 'backupAvailable', 'backupCoverageHours', 'impactIfUnavailable', 'contingencyAction', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'importance', 'dependsOnElectricity', 'operatingHoursPerDay', 'backupAvailable', 'backupCoverageHours', 'impactIfUnavailable', 'contingencyAction', 'notes', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(data.name, 140)
+        && isNonEmptyString(data.category, 80)
+        && isValidImportance(data.importance)
+        && data.dependsOnElectricity is bool
+        && data.operatingHoursPerDay is number && data.operatingHoursPerDay >= 0 && data.operatingHoursPerDay <= 24
+        && data.backupAvailable is bool
+        && data.backupCoverageHours is number && data.backupCoverageHours >= 0 && data.backupCoverageHours <= 720
+        && isBoundedString(data.impactIfUnavailable, 400)
+        && isBoundedString(data.contingencyAction, 400)
+        && isBoundedString(data.notes, 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialEstimate(data) {
+      return data.keys().hasAll([
+          'title',
+          'outageDurationHours',
+          'affectedOperationsPercent',
+          'recoverableRevenuePercent',
+          'estimatedHourlyRevenueETB',
+          'estimatedRevenueExposedETB',
+          'estimatedDirectRevenueLossETB',
+          'additionalExpensesETB',
+          'totalEstimatedImpactETB',
+          'assumptions',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'title',
+          'outageDurationHours',
+          'affectedOperationsPercent',
+          'recoverableRevenuePercent',
+          'estimatedHourlyRevenueETB',
+          'estimatedRevenueExposedETB',
+          'estimatedDirectRevenueLossETB',
+          'additionalExpensesETB',
+          'totalEstimatedImpactETB',
+          'assumptions',
+          'createdAt'
+        ])
+        && isNonEmptyString(data.title, 140)
+        && data.outageDurationHours is number && data.outageDurationHours > 0 && data.outageDurationHours <= 720
+        && data.affectedOperationsPercent is number && data.affectedOperationsPercent >= 0 && data.affectedOperationsPercent <= 100
+        && data.recoverableRevenuePercent is number && data.recoverableRevenuePercent >= 0 && data.recoverableRevenuePercent <= 100
+        && data.estimatedHourlyRevenueETB is number && data.estimatedHourlyRevenueETB >= 0 && data.estimatedHourlyRevenueETB <= 100000000
+        && data.estimatedRevenueExposedETB is number && data.estimatedRevenueExposedETB >= 0 && data.estimatedRevenueExposedETB <= 1000000000
+        && data.estimatedDirectRevenueLossETB is number && data.estimatedDirectRevenueLossETB >= 0 && data.estimatedDirectRevenueLossETB <= 1000000000
+        && data.additionalExpensesETB is number && data.additionalExpensesETB >= 0 && data.additionalExpensesETB <= 100000000
+        && data.totalEstimatedImpactETB is number && data.totalEstimatedImpactETB >= 0 && data.totalEstimatedImpactETB <= 1000000000
+        && isBoundedString(data.assumptions, 1000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContinuityPlan(data) {
+      return data.keys().hasAll(['title', 'checklistItems', 'completedItems', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'checklistItems', 'completedItems', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(data.title, 140)
+        && isValidStringList(data.checklistItems, 50)
+        && isValidStringList(data.completedItems, 50)
+        && data.reviewedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedScenario(data) {
+      return data.keys().hasAll(['title', 'outageDurationHours', 'backupCoverageHours', 'impactAssumptions', 'resultsSummary', 'createdAt'])
+        && data.keys().hasOnly(['title', 'outageDurationHours', 'backupCoverageHours', 'impactAssumptions', 'resultsSummary', 'createdAt'])
+        && isNonEmptyString(data.title, 140)
+        && data.outageDurationHours is number && data.outageDurationHours > 0 && data.outageDurationHours <= 720
+        && data.backupCoverageHours is number && data.backupCoverageHours >= 0 && data.backupCoverageHours <= 720
+        && isBoundedString(data.impactAssumptions, 1000)
+        && isBoundedString(data.resultsSummary, 1500)
+        && data.createdAt is timestamp;
+    }
+
+    // 1. Private user profile documents (PII isolated to owner only)
+    match /users/{uid} {
+      allow get: if isOwner(uid) && isValidId(uid);
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'emailVerifiedStatus', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid);
+
+      // 2. Business profiles owned by user
+      match /businesses/{businessId} {
+        allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+        allow list: if isOwner(uid) && isValidId(uid);
+        allow create: if isOwner(uid)
+          && isValidId(uid)
+          && isValidId(businessId)
+          && isValidBusiness(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(uid)
+          && isValidId(uid)
+          && isValidId(businessId)
+          && isValidBusiness(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessName',
+            'businessType',
+            'city',
+            'operatingHoursPerDay',
+            'averageDailyRevenueETB',
+            'employeeCount',
+            'description',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+
+        // 3. Outage records
+        match /outages/{outageId} {
+          allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(outageId);
+          allow list: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+          allow create: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(outageId)
+            && isValidOutage(incoming())
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && parentBusinessExists(uid, businessId);
+          allow update: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(outageId)
+            && isValidOutage(incoming())
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'outageDate',
+              'endDate',
+              'startTimestamp',
+              'endTimestamp',
+              'durationMinutes',
+              'outageType',
+              'affectedActivities',
+              'backupAvailable',
+              'estimatedDirectLossETB',
+              'notes',
+              'updatedAt'
+            ]);
+          allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(outageId);
+        }
+
+        // 4. Equipment & operations
+        match /equipment/{equipmentId} {
+          allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(equipmentId);
+          allow list: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+          allow create: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(equipmentId)
+            && isValidEquipment(incoming())
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && parentBusinessExists(uid, businessId);
+          allow update: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(equipmentId)
+            && isValidEquipment(incoming())
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'category',
+              'importance',
+              'dependsOnElectricity',
+              'operatingHoursPerDay',
+              'backupAvailable',
+              'backupCoverageHours',
+              'impactIfUnavailable',
+              'contingencyAction',
+              'notes',
+              'updatedAt'
+            ]);
+          allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(equipmentId);
+        }
+
+        // 5. Financial impact estimates
+        match /financialEstimates/{estimateId} {
+          allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(estimateId);
+          allow list: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+          allow create: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(estimateId)
+            && isValidFinancialEstimate(incoming())
+            && incoming().createdAt == request.time
+            && parentBusinessExists(uid, businessId);
+          allow update: if false;
+          allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(estimateId);
+        }
+
+        // 6. Business continuity plans
+        match /continuityPlans/{planId} {
+          allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(planId);
+          allow list: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+          allow create: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(planId)
+            && isValidContinuityPlan(incoming())
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && parentBusinessExists(uid, businessId);
+          allow update: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(planId)
+            && isValidContinuityPlan(incoming())
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'checklistItems',
+              'completedItems',
+              'reviewedAt',
+              'updatedAt'
+            ]);
+          allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(planId);
+        }
+
+        // 7. Saved resilience scenarios
+        match /savedScenarios/{scenarioId} {
+          allow get: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(scenarioId);
+          allow list: if isOwner(uid) && isValidId(uid) && isValidId(businessId);
+          allow create: if isOwner(uid)
+            && isValidId(uid)
+            && isValidId(businessId)
+            && isValidId(scenarioId)
+            && isValidSavedScenario(incoming())
+            && incoming().createdAt == request.time
+            && parentBusinessExists(uid, businessId);
+          allow update: if false;
+          allow delete: if isOwner(uid) && isValidId(uid) && isValidId(businessId) && isValidId(scenarioId);
+        }
+      }
+    }
+  }
+}
